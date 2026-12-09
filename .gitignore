@@ -1,0 +1,23 @@
+# Underscore rule: _anything is scratch (notes, probes, previews) and is not committed.
+_*
+
+# Per-machine editor and session state.
+.claude/
+
+# Captured output; re-run instead of keeping it.
+*.log
+*.out
+
+# OS and editor litter.
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/
+
+# No dependencies: PeerJS is a pinned CDN tag in index.html.
+node_modules/
+
+# Check nothing fell through the gap (must print nothing):
+#   git ls-files --others --exclude-standard

@@ -1,0 +1,14 @@
+{
+  "name": "handcricket",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Static peer-to-peer Hand Cricket for two to eight players.",
+  "scripts": {
+    "test": "node scripts/test-engine.mjs",
+    "stamp": "node scripts/test-engine.mjs --write-stamp",
+    "icons": "node scripts/gen-icons.js",
+    "serve": "python -m http.server 8123"
+  },
+  "license": "MIT"
+}

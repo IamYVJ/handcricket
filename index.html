@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hand Cricket</title>
+<meta name="description" content="Hand Cricket: the schoolyard finger game for two to eight players, peer to peer. Plain HTML, CSS and JavaScript.">
+<meta name="color-scheme" content="light dark">
+<!-- Match --bg in css/styles.css (light, dark) and manifest.webmanifest's colours (light). -->
+<meta name="theme-color" content="#F4F2ED" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101010" media="(prefers-color-scheme: dark)">
+
+<!-- Every path is relative: the site lives under /handcricket/ on GitHub Pages. -->
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="icon" href="./icons/icon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="./icons/icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+
+<!-- Fonts are not precached by sw.js; every --font token names a system fallback. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300;0,9..144,400;1,9..144,300;1,9..144,400&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+
+<!-- Theme before first paint: auto | light | dark. Auto leaves data-theme unset. -->
+<script>
+  (function () {
+    try {
+      var t = localStorage.getItem('handcricket.theme');
+      if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+    } catch (e) {}
+  })();
+</script>
+
+<link rel="stylesheet" href="./css/styles.css">
+
+<!-- PeerJS, pinned to an exact version, no SRI (a wrong hash would silently block multiplayer).
+     `defer` and before the module tag: both share one queue, so window.Peer exists when
+     js/main.js evaluates. js/net.js reads window.Peer and routes a missing bundle to an error
+     screen; the solo game against bots works without it. -->
+<script defer src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+</head>
+<body>
+
+<!-- ui.js renders everything inside #app, header included, and adds `.in-play` while a match is
+     on screen. The noscript is inside it so ui.js's first write discards it. -->
+<div id="app" class="app" role="application" aria-label="Hand Cricket">
+  <noscript>
+    <div class="noscript">
+      <h1 class="display display--sm">Hand <em>Cricket</em><span class="accent">.</span></h1>
+      <p>This game is JavaScript running on your own device. There is no server to render it
+         for you. Switch JavaScript on and reload.</p>
+    </div>
+  </noscript>
+</div>
+
+<!-- Footer: sibling of #app, so it survives ui.js and a failed module load. Hidden in play. -->
+<footer class="site-footer">
+  <span>Free, static and open source.</span>
+  <span class="sep">&middot;</span>
+  <!-- Starts hidden; the shell script un-hides it only once a real number arrives. -->
+  <p class="visitor-counter" hidden><span id="visitor-count" class="visitor-count">&mdash;</span> visitors</p>
+  <span class="sep">&middot;</span>
+  <a href="https://github.com/IamYVJ/handcricket" rel="noopener">Source</a>
+  <button type="button" class="footer-reset" id="reset-btn">Clear cache &amp; reload</button>
+</footer>
+
+<script type="module" src="./js/main.js"></script>
+
+<!-- Page shell: a classic script outside js/, so it works when the module graph does not. -->
+<script>
+(function () {
+  'use strict';
+
+  // Service worker. Relative URL sets the scope to this directory. Skipped on file://.
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('./sw.js').catch(function () {});
+    });
+  }
+
+  // Visitor count: this page's path only, fixed START date (own cache key, dodges a cached
+  // 404), decorative so every failure leaves it hidden. Never /counter/TOTAL.json.
+  function showVisitorCount() {
+    var box = document.querySelector('.visitor-counter');
+    var out = document.getElementById('visitor-count');
+    if (!box || !out) return;
+    var tag = document.querySelector('script[data-goatcounter]');
+    var endpoint = tag && tag.getAttribute('data-goatcounter');
+    if (!endpoint) return;
+    var path = window.location.pathname;
+    var START = '2026-01-01';
+    var base = endpoint.replace(/\/count$/, '');
+    fetch(base + '/counter/' + encodeURIComponent(path) + '.json?start=' + START)
+      .then(function (res) { return res.ok ? res.json() : Promise.reject(new Error('bad status')); })
+      .then(function (data) {
+        if (data && data.count != null) {
+          out.textContent = String(data.count);
+          box.hidden = false;
+        }
+      })
+      .catch(function () { /* decorative: stay hidden */ });
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', showVisitorCount, { once: true });
+  } else {
+    showVisitorCount();
+  }
+
+  // Clear cache & reload. NEVER touch localStorage here: handcricket.clientId is a player's
+  // claim to their seat and handcricket.engine is the host's only copy of the game. Cache
+  // Storage and service workers are derived data and safe to drop.
+  var btn = document.getElementById('reset-btn');
+  if (!btn) return;
+  btn.addEventListener('click', function () {
+    btn.disabled = true;
+    btn.textContent = 'Clearing…';
+    var jobs = [];
+    if ('serviceWorker' in navigator) {
+      jobs.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+        return Promise.all(regs.map(function (r) { return r.unregister(); }));
+      }));
+    }
+    if ('caches' in window) {
+      jobs.push(caches.keys().then(function (keys) {
+        return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+      }));
+    }
+    Promise.all(jobs).catch(function () {}).then(function () { location.reload(); });
+  });
+}());
+</script>
+
+<!-- GoatCounter beacon: last in body, async, cross-origin (never cached by sw.js). -->
+<script data-goatcounter="https://yvj.goatcounter.com/count" async src="https://gc.zgo.at/count.js"></script>
+
+</body>
+</html>
