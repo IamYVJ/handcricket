@@ -91,6 +91,14 @@ export class TokenBucket {
  */
 export const MAX_CONNECTIONS = 24;
 
+/**
+ * How many seatless watchers (a TV, a second screen) one room admits. A
+ * watcher's connection has joined, and joined connections are never evicted,
+ * so eight seats plus eight watchers still leaves MAX_CONNECTIONS room for the
+ * ghosts of reconnecting phones.
+ */
+export const MAX_WATCHERS = 8;
+
 // ---------------------------------------------------------------------------
 // Input validation. Every one of these returns a value or null — never throws,
 // and never hands back something half-cleaned.

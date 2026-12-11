@@ -381,8 +381,8 @@ export const MAX_REJECT_LEN = 200;
 
 /** The client's hello. The clientId is what gets THIS DEVICE — and only this
  *  device — its seat and its cards back mid-game. */
-export function joinFrame(name, clientId) {
-  return { type: WIRE.JOIN, name, clientId };
+export function joinFrame(name, clientId, watch = false) {
+  return watch ? { type: WIRE.JOIN, name, clientId, watch: true } : { type: WIRE.JOIN, name, clientId };
 }
 
 /**
@@ -406,9 +406,13 @@ export function joinFrame(name, clientId) {
  */
 export function readJoinFrame(msg) {
   if (!msg || msg.type !== WIRE.JOIN) return null;
+  // A WATCHER takes no seat, so it needs no name: a TV has nobody to type one.
+  if (msg.watch === true) {
+    return { name: validName(msg.name) || 'Watcher', clientId: validClientId(msg.clientId), watch: true };
+  }
   const name = validName(msg.name);
   if (name === null) return null;
-  return { name, clientId: validClientId(msg.clientId) };
+  return { name, clientId: validClientId(msg.clientId), watch: false };
 }
 
 /**
@@ -983,7 +987,7 @@ export function joinHost(code, handlers = {}, identity = null) {
     conn = peer.connect(hostId, { reliable: true });
 
     conn.on('open', () => {
-      if (identity) trySend(conn, joinFrame(identity.name, identity.clientId));
+      if (identity) trySend(conn, joinFrame(identity.name, identity.clientId, identity.watch === true));
       if (handlers.onOpen) handlers.onOpen();
     });
 

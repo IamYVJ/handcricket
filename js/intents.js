@@ -17,7 +17,7 @@
 
 import {
   validPick, validCall, validChoice, validSide, validDir, validPresetName,
-  validConfigPatch, validPlayerId,
+  validConfigPatch, validPlayerId, MAX_WATCHERS,
 } from './guards.js';
 import { rangeBounds } from './rules.js';
 
@@ -126,6 +126,61 @@ export function applyGameIntent(engine, actorId, msg, now = Date.now()) {
     default:
       return { handled: false, result: null };
   }
+}
+
+/**
+ * Admit one hello: seat it, let it watch, or refuse it. The host controller and
+ * the test harness both call this, so the order of the checks is tested where
+ * it runs rather than in a copy.
+ *
+ *   watchers   a Set of connection ids watching without a seat; mutated here.
+ *   hostTicket the host device's own clientId.
+ *
+ * Returns one of
+ *   { action: 'seat', replacedId }  seated; replacedId (or null) is another
+ *                                   connection holding the same ticket, which
+ *                                   the caller tells it lost (REPLACED).
+ *   { action: 'watch' }             added to `watchers`.
+ *   { action: 'ignore' }            a repeat hello that may not change its role.
+ *   { action: 'refuse', text }      tell the sender, then drop it.
+ *
+ * WATCH COMES FIRST, before the host-ticket refusal and the REPLACED lookup.
+ * Every tab on one origin shares a clientId, and the likeliest TV is a second
+ * window on the host's own laptop: checked in the other order, that window is
+ * refused as "this device", and a player who opens a watch tab on their own
+ * phone has their seat taken from them.
+ *
+ * A ROLE STICKS TO ITS CONNECTION. A watcher's connection that later says a
+ * seated hello is ignored, and so is a seated connection asking to watch; a
+ * device that wants the other role opens a new connection.
+ */
+export function admitJoin(engine, watchers, playerId, hello, hostTicket) {
+  if (!hello) return { action: 'refuse', text: 'Pick a name first.' };
+  if (watchers.has(playerId)) return { action: 'ignore' };
+
+  if (hello.watch === true) {
+    if (engine.getPlayer(playerId)) return { action: 'ignore' };
+    if (watchers.size >= MAX_WATCHERS) {
+      return { action: 'refuse', text: `This room already has ${MAX_WATCHERS} screens watching.` };
+    }
+    watchers.add(playerId);
+    return { action: 'watch' };
+  }
+
+  if (hello.clientId && hello.clientId === hostTicket) {
+    return { action: 'refuse', text: 'That is this device. You are already in this room as the host.' };
+  }
+
+  // Two tabs, one ticket: the second to arrive reclaims the seat. The
+  // truthiness check matters: a null ticket (storage off) never matches another.
+  // The id is read NOW: a reclaim rewrites that seat's id to the newcomer's.
+  const prior = hello.clientId
+    ? engine.players.find((p) => p.clientId === hello.clientId && p.id !== playerId)
+    : null;
+  const replacedId = prior ? prior.id : null;
+  const seat = engine.addPlayer(playerId, hello.name, { clientId: hello.clientId });
+  if (!seat.ok) return { action: 'refuse', text: seat.error };
+  return { action: 'seat', replacedId };
 }
 
 function rangeSentence(engine) {

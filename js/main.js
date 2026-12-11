@@ -6,6 +6,8 @@
 //   solo   — an engine, bots, no transport.
 //   host   — the same engine, the same bots, plus a transport others dial into.
 //   client — no engine at all: a screen, a socket, somebody else's authority.
+//            A WATCHER is a client with no seat (a TV, a second screen): it
+//            says hello with watch:true and is sent the public table only.
 //
 //   Solo is host mode with `transport === null`; every host function tolerates
 //   that, so the offline game and the hosted game are the same tested code.
@@ -27,7 +29,7 @@
 // ============================================================================
 
 import { GameEngine } from './state.js';
-import { applyGameIntent } from './intents.js';
+import { applyGameIntent, admitJoin } from './intents.js';
 import { createBotDriver } from './bot.js';
 import { createUI } from './ui.js';
 import * as sound from './sound.js';
@@ -71,6 +73,11 @@ let mode = 'home';        // 'home' | 'solo' | 'host' | 'client'
 let engine = null;        // host and solo only
 let transport = null;     // null in solo, and between a drop and a redial
 let session = { name: '', code: null };
+/** This tab is a seatless watcher (TV mode). See startWatch(). */
+let watching = false;
+/** Host only: connection ids watching without a seat. Belongs to the transport,
+ *  so teardown() empties it. */
+const watchers = new Set();
 
 /**
  * THE STALE-CALLBACK GUARD. A PeerJS peer keeps firing after destroy(); every
@@ -139,6 +146,15 @@ function roomFromUrl() {
   } catch (_) { return ''; }
 }
 
+/** ?watch=CODE: this tab is a TV for that room. */
+function watchFromUrl() {
+  try {
+    const raw = new URLSearchParams(location.search).get('watch');
+    const code = raw ? normalizeCode(raw) : '';
+    return code.length === CODE_LENGTH ? code : '';
+  } catch (_) { return ''; }
+}
+
 const ui = createUI({
   root: document.getElementById('app'),
   savedName: loadName(),
@@ -149,6 +165,7 @@ const ui = createUI({
   send: sendIntent,
   onHost: (name) => startHost(name),
   onJoin: startJoin,
+  onWatch: startWatch,
   onSolo: startSolo,
   onLeave: () => goHome(),
   onTheme: cycleTheme,
@@ -191,6 +208,7 @@ function sendIntent(msg) {
 function push() {
   if (!engine) return;
   const pub = engine.publicState(Date.now());
+  pub.watching = watchers.size;
   if (transport) transport.pushState(pub, (id) => engine.privateStateFor(id));
   ui.render(pub, engine.privateStateFor(HOST_ID));
 }
@@ -294,35 +312,26 @@ function hostHandlers(epoch) {
 
     onJoin(playerId, hello) {
       if (!live()) return;
-      if (!hello) return refuse(playerId, 'Pick a name first.');
-
-      // The host's own ticket arriving over the wire (their game open in a second
-      // tab). addPlayer would reclaim the host seat onto that tab and leave the
-      // first with no controls, so it is refused by identity.
-      if (hello.clientId === MY_CLIENT_ID) {
-        return refuse(playerId, 'That is this device. You are already in this room as the host.');
-      }
-
-      // Two tabs, one ticket: the second to arrive reclaims the seat, and the
-      // first is told explicitly that it lost (REPLACED), which breaks the
-      // reclaim-forever loop. The truthiness check matters: a null ticket is a
-      // real value (storage off) and must never match another null.
-      const prior = hello.clientId
-        ? engine.players.find((p) => p.clientId === hello.clientId && p.id !== playerId)
-        : null;
-      if (prior) {
-        transport.sendTo(prior.id, replacedFrame());
-        const stale = prior.id;
+      // admitJoin (intents.js) owns the order of the checks, watchers first;
+      // see the note there for why that order is the one that matters.
+      const verdict = admitJoin(engine, watchers, playerId, hello, MY_CLIENT_ID);
+      if (verdict.action === 'refuse') return refuse(playerId, verdict.text);
+      if (verdict.action === 'ignore') return undefined;
+      if (verdict.action === 'seat' && verdict.replacedId) {
+        // Another tab on that device had the seat: tell it explicitly that it
+        // lost (REPLACED), which breaks the reclaim-forever loop.
+        const stale = verdict.replacedId;
+        transport.sendTo(stale, replacedFrame());
         setTimeout(() => { if (live() && transport) transport.dropConnection(stale); }, FLUSH_MS);
       }
-
-      const seat = engine.addPlayer(playerId, hello.name, { clientId: hello.clientId });
-      if (!seat.ok) return refuse(playerId, seat.error);
       return push();
     },
 
     onData(playerId, msg) {
       if (!live()) return;
+      // A watcher has no seat and no say. Dropped in silence: a refusal would
+      // only flash on a TV nobody is holding.
+      if (watchers.has(playerId)) return;
       const { handled, result } = applyGameIntent(engine, playerId, msg, Date.now());
       if (!handled) return;
       // A refused move is ordinary play: the sentence goes back, the channel stays.
@@ -333,6 +342,7 @@ function hostHandlers(epoch) {
 
     onDisconnect(playerId) {
       if (!live()) return;
+      if (watchers.delete(playerId)) { push(); return; }
       // Not a forfeit: a lobby seat is released, an in-match seat is flagged away
       // and the engine autopicks for it after a while.
       engine.markOffline(playerId, Date.now());
@@ -396,6 +406,55 @@ function startJoin(rawName, rawCode) {
   return undefined;
 }
 
+/**
+ * Watch a room without a seat: TV mode. Needs only the code. The tab's address
+ * becomes ?watch=CODE, so a reload (or a TV left on overnight) comes straight
+ * back to the scoreboard without touching the shared session in storage.
+ */
+function startWatch(rawCode) {
+  const code = normalizeCode(rawCode);
+  if (code.length !== CODE_LENGTH) {
+    return ui.flash('That is not a room code: four characters, with no O, zero, I or one.');
+  }
+  session = { name: 'Watcher', code };
+  engine = null;
+  attempt = 0;
+  seatedOnce = false;
+  mode = 'client';
+  setWatching(true, code);
+  dial(false);
+  return undefined;
+}
+
+/** Enter or leave TV mode: the address, the big-screen styles, the wake lock. */
+let wakeLock = null;
+function setWatching(on, code = null) {
+  watching = on;
+  document.documentElement.classList.toggle('tv', on);
+  try {
+    const url = new URL(location.href);
+    url.searchParams.delete('room');
+    if (on && code) url.searchParams.set('watch', code);
+    else url.searchParams.delete('watch');
+    history.replaceState(null, '', url.pathname + url.search + url.hash);
+  } catch (_) { /* an odd URL is not worth failing over */ }
+  ui.setNet({ watch: on });
+  if (on) requestWakeLock();
+  else if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+
+/** A TV that dims to black is no scoreboard. Best effort: not every browser
+ *  has the API, and the lock is dropped whenever the tab is hidden. */
+function requestWakeLock() {
+  if (!watching || wakeLock || !navigator.wakeLock || document.visibilityState !== 'visible') return;
+  navigator.wakeLock.request('screen').then((lock) => {
+    if (!watching) { lock.release().catch(() => {}); return; }
+    wakeLock = lock;
+    lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+  }).catch(() => {});
+}
+document.addEventListener('visibilitychange', requestWakeLock);
+
 function dial(isRetry) {
   teardown();
   mode = 'client';
@@ -408,8 +467,9 @@ function dial(isRetry) {
   // joinHost sends the JOIN frame itself, on open: the ticket travels as a
   // property of the transport, not of whoever remembered to write the line.
   transport = joinHost(session.code, clientHandlers(epoch), {
-    name: session.name,
+    name: session.name || 'Watcher',
     clientId: MY_CLIENT_ID,
+    watch: watching,
   });
 
   joinTimer = setTimeout(() => {
@@ -427,7 +487,7 @@ function clientHandlers(epoch) {
   return {
     onOpen() {
       if (!live()) return;
-      ui.setNet({ detail: 'Found the room. Waiting to be dealt in.' });
+      ui.setNet({ detail: watching ? 'Found the room. Waiting for the scoreboard.' : 'Found the room. Waiting to be dealt in.' });
     },
 
     onState(pub, priv) {
@@ -436,7 +496,9 @@ function clientHandlers(epoch) {
       joinTimer = null;
       attempt = 0;
       seatedOnce = true;
-      saveSession({ role: 'client', code: session.code, name: session.name });
+      // A watcher never writes the session: every tab on this origin shares it,
+      // and the TV is most often a second window on the host's own device.
+      if (!watching) saveSession({ role: 'client', code: session.code, name: session.name });
       ui.setNet({ status: 'live', message: null, detail: null });
       ui.render(pub, priv);
     },
@@ -488,7 +550,9 @@ function clientHandlers(epoch) {
 function scheduleRetry() {
   if (mode !== 'client') return;
 
-  if (attempt >= RECONNECT_DELAYS_MS.length) {
+  // A watcher that has had the scoreboard keeps knocking at the slowest pace:
+  // a TV left on should find the room again when the host's phone wakes up.
+  if (attempt >= RECONNECT_DELAYS_MS.length && !(watching && seatedOnce)) {
     if (!seatedOnce) { goHome(NO_ANSWER); return; }
     teardown();
     mode = 'client';
@@ -496,7 +560,7 @@ function scheduleRetry() {
     return;
   }
 
-  const delay = RECONNECT_DELAYS_MS[attempt];
+  const delay = RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)];
   attempt += 1;
 
   teardown();
@@ -520,13 +584,17 @@ function teardown() {
   clearInterval(snapTimer); snapTimer = null;
   if (transport) { try { transport.destroy(); } catch (_) { /* already gone */ } }
   transport = null;
+  watchers.clear();
 }
 
 /** Back to the start. A host leaving does not announce it: guests see the
  *  channel close, climb their ladders and land on an honest message. */
 function goHome(message = null, { keepSession = false } = {}) {
   teardown();
-  if (!keepSession) clearSession();
+  // A watcher owns no session, and clearing it would also delete the host's
+  // engine snapshot if this TV is a second window on the host's device.
+  if (!keepSession && !watching) clearSession();
+  if (watching) setWatching(false);
   mode = 'home';
   engine = null;
   bots.reset();
@@ -566,6 +634,14 @@ window.addEventListener('pagehide', snapshotNow);
 // was at are on disk (TTL'd together in util.js), and so is the host's game.
 // ---------------------------------------------------------------------------
 function boot() {
+  // ?watch=CODE goes straight to the scoreboard, BEFORE the saved session is
+  // looked at: on the host's own device that session says "host", and resuming
+  // it here would open a second table on the same code. Unlike ?room (which
+  // only prefills the join field), watching starts at once: it takes no seat
+  // and sends nothing but a hello, and a TV has nobody to press a button.
+  const watchCode = watchFromUrl();
+  if (watchCode) { startWatch(watchCode); return; }
+
   const saved = loadSession();
 
   if (saved && saved.role === 'host' && saved.code && saved.name) {
@@ -596,6 +672,8 @@ try {
     window.__game = {
       get engine() { return engine; },
       get mode() { return mode; },
+      get watchers() { return watchers; },
+      get watching() { return watching; },
       get transport() { return transport; },
       ui, bots, sound,
     };

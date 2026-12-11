@@ -50,8 +50,15 @@ Presets: **Classic** (the defaults), **Gully** (0-6, zero defend, no-ball, repea
 - Two to eight seats, humans and bots mixed, with teams or a free-for-all ladder
 - Four presets and a dozen host toggles
 - Join by four-letter code or shared link
+- TV mode: put the live scoreboard on a TV or second screen, with no seat and no name
 - Scorecards for every innings, over strip, chase line and live standings
 - Light, dark or automatic theme; synthesised sound; installable and works offline for bot games
+
+## TV mode
+
+Any screen can watch a room without taking a seat. Type the code on the home screen and press **Watch**, or open the room's **TV link** (`?watch=CODE`, copied from the lobby), which goes straight to the scoreboard. The TV shows the room code large in the lobby so others can join from it, then a big-screen scoreboard: the score, the chase, the over and each reveal, and who the table is waiting on. It never shows a pending pick, because the host sends watchers only the public table.
+
+A room takes up to eight watchers, and the lobby shows how many screens are watching. A watching tab never touches the saved session, so a second window on the host's own laptop is safe. It asks the browser to keep the screen awake, and it keeps reconnecting if the host drops out. Browsers only play sound after a tap, so tap the TV once if you want sound.
 
 ## Multiplayer notes
 

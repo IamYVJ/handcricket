@@ -508,6 +508,39 @@ dl.keys dd, .table dd { margin: 0; font-size: .8125rem; }
 .footer-reset:disabled { opacity: .5; cursor: default; }
 .app.in-play ~ .site-footer { display: none; }
 
+/* Lobby: how many screens are watching (host and players see it) ------------- */
+.room__watching { flex-basis: 100%; color: var(--muted); }
+
+/* TV / watcher mode ------------------------------------------------------------
+   A seatless scoreboard for a TV or second screen. main.js puts .tv on <html>
+   (every rem scales with the screen, so the whole quiet system just grows) and
+   ui.js puts it on .app (the layout). Read from across a room, never touched. */
+html.tv { font-size: clamp(16px, 1.15vw, 30px); }
+html.tv body { font-size: 1rem; }
+.app.tv {
+  --maxw: 1600px;
+  --fs-score: clamp(4rem, 11vw, 11rem);
+  --fs-num: clamp(4rem, 13vw, 13rem);
+  --fs-display: clamp(3.5rem, 8vw, 8rem);
+  --fs-h2: clamp(2rem, 4vw, 4rem);
+}
+.app.tv ~ .site-footer { display: none; }
+.app.tv .room--tv { align-items: flex-end; }
+.app.tv .room--tv .room__code { font-size: clamp(3.5rem, 9vw, 9rem); letter-spacing: .18em; }
+.app.tv .chase, .app.tv .crease, .app.tv .status { font-size: 1.125rem; }
+.app.tv .reveal__verdict { font-size: 1.375rem; }
+.app.tv .ball { width: 2.25rem; height: 2.25rem; font-size: .9375rem; }
+.app.tv .reveal.is-out .reveal__verdict, .app.tv .reveal.is-six .reveal__verdict { font-size: 2rem; }
+/* Wide screens: the score and the story on the left, the reveal huge on the right. */
+@media (min-width: 900px) and (min-aspect-ratio: 4/3) {
+  .app.tv .play {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    align-content: center; gap: var(--s4) var(--s7);
+  }
+  .app.tv .play > * { grid-column: 1; }
+  .app.tv .play > .reveal { grid-column: 2; grid-row: 1 / span 7; align-self: stretch; border: 0; border-left: 1px solid var(--line); }
+}
+
 /* Motion ---------------------------------------------------------------------- */
 @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }

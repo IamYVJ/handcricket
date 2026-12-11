@@ -21,12 +21,12 @@ import {
 } from '../js/rules.js';
 import { GameEngine, PHASES, snapshotProblem } from '../js/state.js';
 import {
-  MAX_TYPE_LEN, MAX_FRAME_BYTES, MAX_CONNECTIONS, MAX_NAME_BYTES,
+  MAX_TYPE_LEN, MAX_FRAME_BYTES, MAX_CONNECTIONS, MAX_NAME_BYTES, MAX_WATCHERS,
   validEnvelope, TokenBucket, validClientId, validPlayerId, validName, validPick, validCall,
   validChoice, validSide, validDir, validPresetName, validConfigPatch, decodePeerFrame,
   validPublicState, validPrivateState,
 } from '../js/guards.js';
-import { PLAYER_INTENTS, OWNER_INTENTS, GAME_INTENTS, applyGameIntent, OWNER_REFUSAL } from '../js/intents.js';
+import { PLAYER_INTENTS, OWNER_INTENTS, GAME_INTENTS, applyGameIntent, OWNER_REFUSAL, admitJoin } from '../js/intents.js';
 import { decide, createBotDriver } from '../js/bot.js';
 import {
   PEER_PREFIX, CONN_ID_PREFIX, HOST_ID, WIRE, MAX_REJECT_LEN, MAX_REFUSED_FRAMES,
@@ -1813,6 +1813,12 @@ section('The wire: the four frames');
   eq(readJoinFrame({ type: WIRE.JOIN, name: 'Ana', clientId: 'nope' }).clientId, null, 'a malformed ticket is dropped');
   eq(readJoinFrame({ type: WIRE.JOIN, name: 'Ana', clientId: 'nope' }).name, 'Ana', 'and the join goes through');
   eq(readJoinFrame({ type: WIRE.JOIN, name: 'Ana' }).clientId, null, 'a missing one too');
+  eq(j.watch, false, 'a plain hello asks for a seat');
+  const w = readJoinFrame(joinFrame('', 'a'.repeat(32), true));
+  ok(w !== null && w.watch === true, 'a watch hello needs no name');
+  eq(w.name, 'Watcher', 'and is given a placeholder');
+  eq(readJoinFrame({ type: WIRE.JOIN, name: '', watch: 'yes' }), null, 'only watch:true is a watch hello');
+  same(Object.keys(joinFrame('Ana', 'x')).sort(), ['clientId', 'name', 'type'], 'a seat hello carries no watch key');
   const asked = [];
   const frame = stateFrameFor('abc', { phase: 'lobby' }, (id) => { asked.push(id); return { playerId: id }; });
   same(asked, [`${CONN_ID_PREFIX}abc`], 'the private half is fetched for the addressee only');
@@ -1868,37 +1874,40 @@ section('The wire: two ends, one process');
     engine.addPlayer(HOST_ID, opts.hostName || 'Host', { isHost: true, clientId: hostTicket });
     engine.setConfig({ format: 'ladder', timer: 0, ...(opts.config || {}) });
     const log = { errors: [], joins: [], drops: [], brokerDown: 0, brokerUp: 0 };
+    const watchers = new Set();
     const t = createHost(code, {
       onJoin(playerId, hello) {
         log.joins.push([playerId, hello && hello.name]);
-        if (!hello) { t.sendTo(playerId, rejectFrame('Pick a name first.')); return; }
-        if (hello.clientId === hostTicket) {
-          t.sendTo(playerId, rejectFrame('That is this phone: you are already in this room as the host.'));
-          return;
-        }
-        const prior = hello.clientId
-          ? engine.players.find((p) => p.clientId === hello.clientId && p.id !== playerId)
-          : null;
-        if (prior) t.sendTo(prior.id, replacedFrame());
-        const seat = engine.addPlayer(playerId, hello.name, { clientId: hello.clientId });
-        if (!seat.ok) { t.sendTo(playerId, rejectFrame(seat.error)); return; }
+        // The same decision main.js makes, from the same function.
+        const v = admitJoin(engine, watchers, playerId, hello, hostTicket);
+        if (v.action === 'refuse') { t.sendTo(playerId, rejectFrame(v.text)); return; }
+        if (v.action === 'ignore') return;
+        if (v.action === 'seat' && v.replacedId) t.sendTo(v.replacedId, replacedFrame());
         push();
       },
       onData(playerId, msg) {
+        if (watchers.has(playerId)) return;
         const { result } = applyGameIntent(engine, playerId, msg, Date.now());
         if (result && !result.ok) t.sendTo(playerId, rejectFrame(result.error));
         push();
       },
-      onDisconnect(playerId) { log.drops.push(playerId); engine.markOffline(playerId); push(); },
+      onDisconnect(playerId) {
+        if (watchers.delete(playerId)) { push(); return; }
+        log.drops.push(playerId); engine.markOffline(playerId); push();
+      },
       onError(err) { log.errors.push(err && err.type); },
       onBrokerDown() { log.brokerDown += 1; },
       onBrokerUp() { log.brokerUp += 1; },
     }, opts.handshakeBudgetMs ? { handshakeBudgetMs: opts.handshakeBudgetMs } : undefined);
-    function push() { t.pushState(engine.publicState(), (id) => engine.privateStateFor(id)); }
-    return { engine, t, push, log };
+    function push() {
+      const pub = engine.publicState();
+      pub.watching = watchers.size;
+      t.pushState(pub, (id) => engine.privateStateFor(id));
+    }
+    return { engine, t, push, log, watchers };
   }
 
-  function guestAt(code, name, ticket) {
+  function guestAt(code, name, ticket, watch = false) {
     const frames = [];
     const events = [];
     const g = joinHost(code, {
@@ -1908,7 +1917,7 @@ section('The wire: two ends, one process');
       onData(msg) { const r = readRejectFrame(msg); events.push(r ? `reject:${r}` : 'data'); },
       onClose() { events.push('close'); },
       onError(err) { events.push(`err:${err && err.type}`); },
-    }, { name, clientId: ticket });
+    }, { name, clientId: ticket, watch });
     return { g, frames, events, last: () => frames[frames.length - 1] || null };
   }
 
@@ -2224,6 +2233,81 @@ section('The wire: two ends, one process');
     eq(tR.log.drops.length, 0, 'without onDisconnect');
     ok(!joiner.events.includes('close'), 'a joined guest outlives the budget');
     joiner.g.destroy(); mute.destroy(); tR.t.destroy();
+    shim.flush();
+  }
+
+  // --- watchers: a TV takes no seat, sees no hand, and has no say -------------
+  {
+    const codeW = 'WVTC';
+    const hostTicket = 'ticket-of-the-host';
+    const tW = tableAt(codeW, { hostTicket });
+    shim.flush();
+    const cy = guestAt(codeW, 'Cy', 'ticket-cy-xxxxx');
+    shim.flush();
+    const cyId = cy.last().priv.playerId;
+    const tv = guestAt(codeW, '', 'ticket-tv-xxxxx', true);
+    shim.flush();
+    ok(tv.last() !== null, 'a watcher with no name is sent the room');
+    eq(tv.last().priv, null, 'with no private half');
+    eq(tW.engine.players.length, 2, 'and no seat');
+    eq(tW.watchers.size, 1, 'it is counted as a watcher');
+    eq(cy.last().pub.watching, 1, 'and the table is told a screen is watching');
+
+    // The host's own device as a TV: the same ticket as the host seat.
+    const hostTv = guestAt(codeW, '', hostTicket, true);
+    shim.flush();
+    ok(hostTv.last() !== null && hostTv.last().priv === null, 'a TV window on the host\'s device is admitted, not refused');
+    ok(!hostTv.events.some((e) => e.startsWith('reject')), 'with no refusal');
+    // A player's own phone as a TV: Cy's ticket must not cost Cy the seat.
+    const cyTv = guestAt(codeW, '', 'ticket-cy-xxxxx', true);
+    shim.flush();
+    ok(!cy.events.includes('replaced'), 'a watch tab with a player\'s ticket does not replace the player');
+    eq(tW.engine.getPlayer(cyId).online, true, 'who keeps the seat');
+    eq(cy.last().priv.playerId, cyId, 'and keeps being dealt their own slice');
+
+    tW.engine.setConfig({ overs: 0, lives: 3 });
+    eq(tW.engine.start(HOST_ID, Date.now()).ok, true, 'the match starts with watchers present');
+    tW.push(); shim.flush();
+    eq(tv.last().pub.phase, 'ball', 'the watcher sees the match');
+    const before = JSON.stringify(tW.engine.snapshot());
+    tv.g.send({ type: 'pick', n: 3 });
+    tv.g.send({ type: 'rematch' });
+    shim.flush();
+    eq(JSON.stringify(tW.engine.snapshot()), before, 'a watcher\'s intents change nothing');
+    ok(!tv.events.some((e) => e.startsWith('reject')), 'and are dropped without a reply');
+    // Cy bowls to the host; the pick must stay off every watcher frame.
+    cy.g.send({ type: 'pick', n: 5 });
+    shim.flush();
+    eq(cy.last().priv.pendingPick, 5, 'Cy has a pending pick');
+    ok(tv.frames.every((f) => f.priv === null) && !JSON.stringify(tv.frames.map((f) => f.pub)).includes('pending'),
+      'no frame a watcher received carries anyone\'s pick');
+    eq(tv.last().pub.picked.bowl, true, 'only that the bowler is in');
+
+    // A seated connection cannot turn into a watcher, nor a watcher take a seat.
+    const seatedVerdict = admitJoin(tW.engine, tW.watchers, cyId, { name: 'Cy', clientId: 'ticket-cy-xxxxx', watch: true }, hostTicket);
+    eq(seatedVerdict.action, 'ignore', 'a seat asking to watch is ignored');
+    const watcherId = [...tW.watchers][0];
+    const playersBefore = tW.engine.players.length;
+    const sneak = admitJoin(tW.engine, tW.watchers, watcherId, { name: 'Sneak', clientId: null, watch: false }, hostTicket);
+    eq(sneak.action, 'ignore', 'a watcher asking for a seat is ignored');
+    eq(tW.engine.players.length, playersBefore, 'and seated nowhere');
+
+    // The cap.
+    const many = [];
+    while (tW.watchers.size < MAX_WATCHERS) { many.push(guestAt(codeW, '', null, true)); shim.flush(); }
+    const extra = guestAt(codeW, '', null, true);
+    shim.flush();
+    ok(extra.events.some((e) => e.startsWith('reject:') && e.includes(String(MAX_WATCHERS))), `watcher ${MAX_WATCHERS + 1} is refused`);
+    eq(tW.watchers.size, MAX_WATCHERS, 'the count stops at the cap');
+
+    // Leaving is not a departure from a seat.
+    const dropsBefore = tW.log.drops.length;
+    tv.g.destroy();
+    shim.flush();
+    eq(tW.log.drops.length, dropsBefore, 'a watcher leaving marks nobody away');
+    eq(tW.watchers.size, MAX_WATCHERS - 1, 'and frees its place');
+    for (const x of [cy, hostTv, cyTv, extra, ...many]) x.g.destroy();
+    tW.t.destroy();
     shim.flush();
   }
 

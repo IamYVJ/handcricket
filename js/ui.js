@@ -54,7 +54,7 @@ const NO_PRIV = Object.freeze({
 const THEMES = { auto: 'auto', light: 'light', dark: 'dark' };
 
 export function createUI({
-  root, send, onHost, onJoin, onSolo, onLeave, onTheme, onMute, sfx,
+  root, send, onHost, onJoin, onWatch, onSolo, onLeave, onTheme, onMute, sfx,
   savedName = '', savedCode = '', theme = 'auto', muted = false,
 }) {
   const ui = {
@@ -62,6 +62,7 @@ export function createUI({
     code: savedCode,
     overlay: false,        // scorecard open
     copied: false,
+    copiedTv: false,
     theme: THEMES[theme] || 'auto',
     muted: !!muted,
     seenSeq: null,         // lastBall.seq of the last frame rendered; null = no frame yet
@@ -74,7 +75,9 @@ export function createUI({
     wasOverlay: false,
   };
 
-  const net = { mode: 'home', code: null, status: 'idle', message: null, detail: null };
+  // `watch`: this tab is a seatless watcher (TV mode), set by main.js.
+  const net = { mode: 'home', code: null, status: 'idle', message: null, detail: null, watch: false };
+  const isWatcher = () => net.watch && net.mode === 'client';
 
   let lastHtml = null;
   let lastPub = null;
@@ -123,11 +126,13 @@ export function createUI({
     switch (act) {
       case 'host': return onHost && onHost(ui.name);
       case 'join': return onJoin && onJoin(ui.name, ui.code);
+      case 'watch': return onWatch && onWatch(ui.code);
       case 'solo': return onSolo && onSolo(ui.name);
       case 'leave': return onLeave && onLeave();
       case 'theme': return onTheme && onTheme();
       case 'mute': return onMute && onMute();
-      case 'copy': return copyLink();
+      case 'copy': return copyLink(false);
+      case 'copyTv': return copyLink(true);
       case 'scorecard': return openOverlay();
       case 'closeScorecard': return closeOverlay();
 
@@ -161,15 +166,18 @@ export function createUI({
     }
   }
 
-  function copyLink() {
+  const roomLink = (tv) => `${location.origin}${location.pathname}?${tv ? 'watch' : 'room'}=${net.code}`;
+
+  /** `tv`: the watch link, which opens straight onto the scoreboard. */
+  function copyLink(tv) {
     if (!net.code) return;
-    const link = `${location.origin}${location.pathname}?room=${net.code}`;
-    copyText(link).then((ok) => {
+    copyText(roomLink(tv)).then((ok) => {
       if (!ok) { flash('Could not copy. The code is on screen.'); return; }
-      ui.copied = true;
+      ui.copied = !tv;
+      ui.copiedTv = !!tv;
       paint();
       clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => { ui.copied = false; paint(); }, 1600);
+      copyTimer = setTimeout(() => { ui.copied = false; ui.copiedTv = false; paint(); }, 1600);
     });
   }
 
@@ -225,8 +233,10 @@ export function createUI({
     if (typing || ev.repeat) return;
 
     if (key === 'm' || key === 'M') { ev.preventDefault(); if (onMute) onMute(); return; }
-    if (!lastPub || !lastPriv || net.mode === 'home') return;
+    if (!lastPub || net.mode === 'home') return;
+    // S works for a watcher too, which is why lastPriv is checked after it.
     if (key === 's' || key === 'S') { ev.preventDefault(); openOverlay(); return; }
+    if (!lastPriv) return;
 
     const priv = lastPriv;
     const pub = lastPub;
@@ -270,6 +280,7 @@ export function createUI({
 
     const inPlay = !!pub && net.mode !== 'home' && pub.phase !== 'lobby';
     root.classList.toggle('in-play', inPlay);
+    root.classList.toggle('tv', isWatcher());
 
     const html = viewApp(pub, priv || NO_PRIV);
     if (html !== lastHtml) {
@@ -414,7 +425,8 @@ export function createUI({
     const p = pub.players.find((x) => x.id === id);
     return p ? p.name : 'Someone';
   };
-  const whoOf = (pub, priv, id) => (id === priv.playerId ? 'You' : pnameOf(pub, id));
+  // A watcher's playerId is null, so a null id must never read as "You".
+  const whoOf = (pub, priv, id) => (id != null && id === priv.playerId ? 'You' : pnameOf(pub, id));
   const sideLabel = (pub, s) => (pub.sides && pub.sides[s] ? pub.sides[s].label : `Side ${s}`);
   const inningsLabel = (pub, inn) => (pub.config.format === 'teams' && inn.battingSide
     ? sideLabel(pub, inn.battingSide) : inn.battingName);
@@ -454,10 +466,10 @@ export function createUI({
     const { mode, status } = net;
     if (mode === 'home') return status === 'lost' ? ['warn', 'Offline'] : null;
     if (mode === 'solo') return ['', 'Solo'];
-    if (status === 'live') return ['ok', 'Live'];
+    if (status === 'live') return ['ok', isWatcher() ? 'Watching' : 'Live'];
     if (status === 'lost') return ['warn', 'Offline'];
     if (status === 'retrying') return ['busy', 'Reconnecting'];
-    if (status === 'connecting') return ['busy', mode === 'host' ? 'Opening' : 'Joining'];
+    if (status === 'connecting') return ['busy', mode === 'host' ? 'Opening' : isWatcher() ? 'Tuning in' : 'Joining'];
     return ['', mode === 'host' ? 'Hosting' : 'Connected'];
   }
 
@@ -466,6 +478,7 @@ export function createUI({
     return `<div class="brand"><h1 class="wordmark"><a href="./">Hand Cricket</a></h1>`
       + (st ? `<span class="net-status ${st[0]}">${st[1]}</span>` : '')
       + `</div><div class="tools">`
+      + (isWatcher() ? '<button type="button" class="link" data-act="leave">Stop watching</button>' : '')
       + `<button type="button" class="link" data-act="mute" aria-pressed="${!ui.muted}">Sound ${ui.muted ? 'off' : 'on'}</button>`
       + `<button type="button" class="link" data-act="theme">Theme: ${ui.theme}</button>`
       + `</div>`;
@@ -496,6 +509,7 @@ export function createUI({
           <div class="field" style="flex:1"><label class="label" for="cd">Room code</label>
             <input id="cd" class="input code" value="${esc(ui.code)}" placeholder="CODE" maxlength="${CODE_LENGTH}" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go"></div>
           <button type="button" class="btn" data-act="join">Join</button>
+          <button type="button" class="btn" data-act="watch">Watch</button>
         </div>
         <div class="or">or</div>
         <button type="button" class="btn block" data-act="solo">Play with bots</button>
@@ -509,6 +523,7 @@ export function createUI({
           <li>Most runs, or a successful chase, wins.</li>
         </ol>
         <dl class="keys"><dt>Pick</dt><dd>0-9 (0 is 10 on 1-10)</dd><dt>Toss call</dt><dd>O / E</dd><dt>Bat / Bowl</dt><dd>B / W</dd><dt>Scorecard</dt><dd>S</dd><dt>Mute</dt><dd>M</dd></dl>
+        <p class="sub">Watch puts a room on a TV or second screen: the live scoreboard, no seat and no name needed.</p>
       </section>
     </main>`;
   }
@@ -517,7 +532,7 @@ export function createUI({
     const retrying = net.status === 'retrying';
     return `<main class="screen home" id="screen" data-key="waiting">
       <div class="hero">
-        <h2 class="display">${net.code ? esc(net.code) : 'Joining'}<span class="accent">.</span></h2>
+        <h2 class="display">${net.code ? esc(net.code) : isWatcher() ? 'Watching' : 'Joining'}<span class="accent">.</span></h2>
         <p class="sub">${esc(net.detail || (retrying
           ? 'No answer yet. Trying that code again. Worth checking the four characters.'
           : 'Looking for the room. The host needs the game open.'))}</p>
@@ -530,7 +545,15 @@ export function createUI({
   }
 
   // ---- LOBBY ----------------------------------------------------------------
-  function roomStrip() {
+  function roomStrip(pub) {
+    if (isWatcher()) {
+      // The TV's lobby is a sign on the wall: the code, and where to type it.
+      const where = `${location.host}${location.pathname}`.replace(/\/$/, '');
+      return `<div class="room room--tv"><div class="room__id"><span class="label">Join this room</span>`
+        + `<span class="room__code">${esc(net.code || '')}</span>`
+        + `<span class="sub">${esc(where)} &middot; Join with the code</span></div>`
+        + `<div class="room__links"><button type="button" class="link" data-act="leave">Stop watching</button></div></div>`;
+    }
     if (net.mode === 'solo') {
       return `<div class="room"><div class="room__id"><span class="label">Solo game</span><span class="sub">You and the bots.</span></div>`
         + `<div class="room__links"><button type="button" class="link" data-act="leave">Leave</button></div></div>`;
@@ -539,8 +562,11 @@ export function createUI({
     return `<div class="room${opening ? ' pending' : ''}"><div class="room__id"><span class="label">Room code</span>`
       + `<span class="room__code">${opening ? 'Opening…' : esc(net.code)}</span></div>`
       + `<div class="room__links">`
-      + (opening ? '' : `<button type="button" class="link" data-act="copy">${ui.copied ? 'Copied' : 'Copy link'}</button>`)
-      + `<button type="button" class="link" data-act="leave">Leave</button></div></div>`;
+      + (opening ? '' : `<button type="button" class="link" data-act="copy">${ui.copied ? 'Copied' : 'Copy link'}</button>`
+        + `<button type="button" class="link" data-act="copyTv" title="A link that opens this room as a scoreboard on a TV or second screen">${ui.copiedTv ? 'Copied' : 'TV link'}</button>`)
+      + `<button type="button" class="link" data-act="leave">Leave</button></div>`
+      + (pub && pub.watching > 0 ? `<span class="room__watching label">${plural(pub.watching, 'screen')} watching</span>` : '')
+      + `</div>`;
   }
 
   function tagsFor(p, priv) {
@@ -643,7 +669,7 @@ export function createUI({
     const isHost = priv.isHost || priv.playerId === pub.hostId;
     const full = pub.players.length >= MAX_PLAYERS;
     return `<main class="screen lobby" id="screen" data-key="lobby">`
-      + roomStrip()
+      + roomStrip(pub)
       + `<section class="sect"><div class="sect__head"><h3 class="label">Seats ${pub.players.length} / ${MAX_PLAYERS}</h3>`
       + (isHost ? `<div class="seats-tools"><button type="button" class="link" data-act="addBot"${full ? ' disabled' : ''}>Add bot</button>`
         + `<button type="button" class="link" data-act="shuffle">Shuffle</button></div>` : '')
@@ -653,7 +679,7 @@ export function createUI({
       + (isHost
         ? (pub.blocker ? `<p class="blocker" role="status">${esc(pub.blocker)}</p>` : '')
           + `<div class="actions"><button type="button" class="btn primary block" data-primary data-act="start"${pub.blocker ? ' disabled' : ''}>Start match</button></div>`
-        : '<p class="status">Waiting for the host to start.</p>')
+        : `<p class="status">${isWatcher() ? 'Watching. The scoreboard appears when the host starts the match.' : 'Waiting for the host to start.'}</p>`)
       + `</div></main>`;
   }
 
@@ -737,7 +763,7 @@ export function createUI({
       }
     } else if (t.stage === 'call') {
       head = `<span class="label">Toss</span><h2 class="h2">Odd or even?</h2>`
-        + `<p class="sub">${t.callerId === priv.playerId ? 'You call' : `${esc(nameOf(t.callerId))} calls`}, then both captains show a number.</p>`;
+        + `<p class="sub">${t.callerId != null && t.callerId === priv.playerId ? 'You call' : `${esc(nameOf(t.callerId))} calls`}, then both captains show a number.</p>`;
       if (priv.action === 'tossCall') {
         body += `<div class="callrow"><button type="button" class="btn" data-act="call" data-v="odd">Odd</button>`
           + `<button type="button" class="btn" data-act="call" data-v="even">Even</button></div>`;
@@ -824,6 +850,14 @@ export function createUI({
 
   function ballStatus(pub, priv, cur) {
     const fh = pub.freeHit ? 'Free hit: the batter cannot be out. ' : '';
+    if (!priv.playerId) {
+      // A watcher: who is up, and who the table is waiting on. Never a number.
+      const waiting = [];
+      if (!pub.picked.bat) waiting.push(esc(pnameOf(pub, cur.strikerId)));
+      if (!pub.picked.bowl) waiting.push(esc(pnameOf(pub, cur.bowlerId)));
+      const tail = waiting.length ? `Waiting for ${waiting.join(' and ')}&hellip;` : 'Both in.';
+      return `<p class="status">${esc(fh)}${esc(pnameOf(pub, cur.strikerId))} v ${esc(pnameOf(pub, cur.bowlerId))}. ${tail}</p>`;
+    }
     if (priv.action === 'pick') {
       const base = priv.role === 'bat' ? 'You are batting. Pick your number.' : 'You are bowling. Pick your number.';
       const cap = priv.blockedNumber != null ? ` Repeat cap: not ${priv.blockedNumber} again.` : '';
@@ -880,7 +914,8 @@ export function createUI({
       chase = `${cur.isSuper ? 'Super over' : 'First innings'} &middot; ${cur.oversLimit && cur.ballsLeft != null ? `${plural(cur.ballsLeft, 'ball')} left` : 'no overs limit'}${lives}`;
     }
 
-    const hint = `<p class="hint">${esc(rangeHint(pub))} &middot; S scorecard &middot; M mute</p>`;
+    const watcher = !priv.playerId;
+    const hint = `<p class="hint">${watcher ? '' : `${esc(rangeHint(pub))} &middot; `}S scorecard &middot; M mute</p>`;
     return `<main class="screen play" id="screen" data-key="play">`
       + `<div class="scoreline"><div class="scoreline__who"><span class="label">${who}</span><span class="scoreline__name">${esc(batName)}</span></div>`
       + `<div class="score">${cur.runs}<span class="score__wk">/${cur.wickets}</span></div>`
@@ -892,7 +927,7 @@ export function createUI({
       + timerBar(pub)
       + ballStatus(pub, priv, cur)
       + (teams ? '' : standings(pub, priv))
-      + padHtml(pub, priv)
+      + (watcher ? '' : padHtml(pub, priv))
       + hint
       + `</main>`;
   }
