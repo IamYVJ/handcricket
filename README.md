@@ -30,6 +30,7 @@ The host sets these in the lobby. Presets set several at once, and every toggle 
 | Super over | A tie is decided over one over, up to three times; teams only | On |
 | Pick timer | Off, 5, 10, 15 seconds; a random legal number is picked on expiry | 10 |
 | Bot level | Easy, Sharp | Sharp |
+| Shuffle pad | The number buttons change places every ball, for every player; keyboard digits still type their own number | Off |
 
 Presets: **Classic** (the defaults), **Gully** (0-6, zero defend, no-ball, repeat cap 3, 2 overs, 2 lives), **Blitz** (1-10, 1 over, 5 second timer), **Reverse** (bowler's number scores, 2 overs).
 

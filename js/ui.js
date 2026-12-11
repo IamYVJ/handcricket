@@ -635,6 +635,7 @@ export function createUI({
       + switchRule('No-ball and free hit', 'Repeating your last delivery is a no-ball.', 'noBall', c.noBall, isHost, false)
       + segRule('Repeat cap', 'repeatCap', [[0, 'Off'], [2, '2'], [3, '3']], c.repeatCap, isHost)
       + switchRule('Super over', 'A tie is decided over one over, up to three times.', 'superOver', c.superOver, isHost, !teams)
+      + switchRule('Shuffle pad', 'The number keys change places every ball.', 'shufflePad', c.shufflePad, isHost, false)
       + `</section>`;
   }
 
@@ -662,13 +663,35 @@ export function createUI({
     return `<div class="timer${on ? '' : ' off'}"><div class="timer__bar"></div></div>`;
   }
 
+  // Shuffle pad: one random order per delivery, drawn on this device only. The
+  // key changes once per ball (a new lastBall.seq, a new innings, a new phase)
+  // and never within one, so a re-render mid-ball cannot move a key under a
+  // thumb. The pad's data-key changes with the order, so morph swaps the whole
+  // pad and no focused button is left holding a different number.
+  const padOrder = { key: null, list: null, n: 0 };
+  function padNumbers(pub) {
+    const nums = pub.numbers;
+    if (!pub.config || !pub.config.shufflePad) return { list: nums, dataKey: '' };
+    const key = `${pub.phase}|${pub.innings ? pub.innings.length : 0}|${pub.lastBall ? pub.lastBall.seq : '-'}|${nums.join(',')}`;
+    if (padOrder.key !== key) {
+      const list = nums.slice();
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+      padOrder.key = key; padOrder.list = list; padOrder.n += 1;
+    }
+    return { list: padOrder.list, dataKey: ` data-key="pad-${padOrder.n}"` };
+  }
+
   function padHtml(pub, priv) {
     const nums = pub.numbers;
     const cls = nums.length <= 6 ? 'pad--6' : nums.length === 7 ? 'pad--7' : 'pad--10';
     const mine = priv.action === 'pick' || priv.action === 'tossPick';
     const legal = priv.legalNumbers || [];
-    return `<div class="pad ${cls}${mine ? '' : ' is-locked'}" role="group" aria-label="Number pad">`
-      + nums.map((n) => {
+    const { list, dataKey } = padNumbers(pub);
+    return `<div class="pad ${cls}${mine ? '' : ' is-locked'}"${dataKey} role="group" aria-label="Number pad">`
+      + list.map((n) => {
         const sel = priv.pendingPick === n;
         const capped = mine && n === priv.blockedNumber;
         const off = mine && !legal.includes(n);

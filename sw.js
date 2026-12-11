@@ -10,7 +10,7 @@
 // stamp means a new cache name, so a deploy installs a fresh shell beside the old one; there is
 // no skipWaiting(), so a running game is never swapped underneath. The activate step deletes
 // older handcricket-* caches.
-const SHELL_STAMP = '625d1f144a7b';
+const SHELL_STAMP = '339f2547949a';
 
 const CACHE_NAME = `handcricket-shell-${SHELL_STAMP}`;
 

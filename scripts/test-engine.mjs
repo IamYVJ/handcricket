@@ -459,7 +459,7 @@ section('Rules: config bounds, ranges, legal numbers, presets');
   same(d, { ...DEFAULT_CONFIG }, 'no config normalises to the defaults');
   const junk = normalizeConfig({
     format: 'weird', range: '9-9', overs: 7, lives: 9, scoring: 'x', zeroDefend: 'yes', noBall: 1,
-    repeatCap: 5, toss: 'y', superOver: 'maybe', timer: 3, botLevel: 'z', evil: true, __proto__: { a: 1 },
+    repeatCap: 5, toss: 'y', superOver: 'maybe', timer: 3, botLevel: 'z', shufflePad: 'yes', evil: true, __proto__: { a: 1 },
   });
   same({ ...junk }, { ...DEFAULT_CONFIG, superOver: false }, 'every bad value falls back; unknown keys are dropped');
   eq(junk.evil, undefined, 'a hostile key is not stored');
@@ -470,6 +470,9 @@ section('Rules: config bounds, ranges, legal numbers, presets');
   for (const v of LIVES) eq(normalizeConfig({ lives: v }).lives, v, `lives ${v} allowed`);
   for (const v of TIMERS) eq(normalizeConfig({ timer: v }).timer, v, `timer ${v} allowed`);
   for (const v of REPEAT_CAPS) eq(normalizeConfig({ repeatCap: v }).repeatCap, v, `repeatCap ${v} allowed`);
+  eq(normalizeConfig({ shufflePad: true }).shufflePad, true, 'shufflePad on');
+  eq(normalizeConfig(normalizeConfig({ shufflePad: true })).shufflePad, true, 'shufflePad idempotent');
+  eq(presetMatching(normalizeConfig({ shufflePad: true })), 'classic', 'shufflePad does not break the preset match');
 
   same(rangeNumbers('1-6'), [1, 2, 3, 4, 5, 6], '1-6');
   same(rangeNumbers('0-6'), [0, 1, 2, 3, 4, 5, 6], '0-6');
@@ -2307,7 +2310,7 @@ section('Random games: 2000 bot-only matches hold every invariant');
       range: pickOne(r, RANGES), overs: pickOne(r, OVERS), lives: pickOne(r, LIVES),
       scoring: r() < 0.25 ? 'bowl' : 'bat', zeroDefend: r() < 0.5, noBall: r() < 0.5,
       repeatCap: pickOne(r, REPEAT_CAPS), toss: r() < 0.5 ? 'hand' : 'random', superOver: r() < 0.7,
-      timer: pickOne(r, TIMERS), botLevel: r() < 0.5 ? 'easy' : 'sharp',
+      timer: pickOne(r, TIMERS), botLevel: r() < 0.5 ? 'easy' : 'sharp', shufflePad: g % 2 === 0,
     });
     let e = new GameEngine();
     e.addPlayer('host', 'Host', { isHost: true, clientId: TICKET('host') });

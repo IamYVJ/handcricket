@@ -65,6 +65,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   superOver: true,
   timer: 10,
   botLevel: 'sharp',
+  shufflePad: false,
 });
 
 export const CONFIG_KEYS = Object.freeze(Object.keys(DEFAULT_CONFIG));
@@ -135,6 +136,7 @@ export function normalizeConfig(raw) {
     superOver: r.superOver === undefined ? d.superOver : r.superOver === true,
     timer: oneOf(TIMERS, r.timer, d.timer),
     botLevel: oneOf(BOT_LEVELS, r.botLevel, d.botLevel),
+    shufflePad: r.shufflePad === true,
   };
   if (cfg.range !== '0-6') cfg.zeroDefend = false;
   return cfg;
