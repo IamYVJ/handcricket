@@ -2872,6 +2872,13 @@ section('The shell: the worker, driven');
     return new Res(SERVER.get(url));
   };
 
+  // A worker's Request resolves a relative URL against its own location; node's
+  // has no base and throws, so the worker is handed this one instead.
+  const precacheModes = [];
+  class FakeRequest {
+    constructor(u, init = {}) { this.url = abs(u); this.cache = init.cache || 'default'; this.method = 'GET'; }
+  }
+
   class FakeCache {
     constructor() { this.store = new Map(); }
     async addAll(paths) {
@@ -2880,9 +2887,11 @@ section('The shell: the worker, driven');
       // a partial cache never exists.
       const fetched = [];
       for (const p of paths) {
-        const r = await fakeFetch(abs(p));
-        if (r.status !== 200) throw new TypeError(`addAll failed on ${p}`);
-        fetched.push([abs(p), r]);
+        const url = typeof p === 'string' ? abs(p) : p.url;
+        precacheModes.push(typeof p === 'string' ? 'default' : p.cache);
+        const r = await fakeFetch(url);
+        if (r.status !== 200) throw new TypeError(`addAll failed on ${url}`);
+        fetched.push([url, r]);
       }
       for (const [k, v] of fetched) this.store.set(k, v);
     }
@@ -2932,8 +2941,8 @@ section('The shell: the worker, driven');
   };
 
   const swSrc = readRepo('sw.js');
-  const meta = new Function('self', 'caches', 'fetch', 'Response',
-    swSrc + '\n; return { CACHE_NAME, SHELL };')(fakeSelf, fakeCaches, fakeFetch, Res);
+  const meta = new Function('self', 'caches', 'fetch', 'Response', 'Request',
+    swSrc + '\n; return { CACHE_NAME, SHELL };')(fakeSelf, fakeCaches, fakeFetch, Res, FakeRequest);
 
   const CACHE_NAME = meta.CACHE_NAME;
 
@@ -2966,6 +2975,8 @@ section('The shell: the worker, driven');
 
   const cache = await fakeCaches.open(CACHE_NAME);
   ok(caches_.has(CACHE_NAME), 'install opens the cache its version names');
+  ok(precacheModes.length > 0 && precacheModes.every((m) => m === 'reload'),
+    'precache goes past the HTTP cache, so a new stamp is never filled with a stale file');
   eq((await cache.keys()).length, meta.SHELL.length,
     'and precaches exactly as many entries as SHELL lists — no more, no fewer');
 

@@ -43,7 +43,10 @@ self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
     // addAll is atomic: one 404 fails the install and the old worker stays in charge.
-    await cache.addAll(SHELL);
+    // cache:'reload' goes past the browser's HTTP cache. Without it a fresh stamp can be
+    // filled with a stale file (GitHub Pages sends max-age=600), and that file is then
+    // pinned until the NEXT deploy.
+    await cache.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })));
   })());
 });
 
