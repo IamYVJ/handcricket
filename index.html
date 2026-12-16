@@ -58,9 +58,9 @@
 <footer class="site-footer">
   <span>Free, static and open source.</span>
   <span class="sep">&middot;</span>
-  <!-- Starts hidden; the shell script un-hides it only once a real number arrives. -->
-  <p class="visitor-counter" hidden><span id="visitor-count" class="visitor-count">&mdash;</span> visitors</p>
-  <span class="sep">&middot;</span>
+  <!-- Starts hidden; the shell script un-hides it only once a real number arrives. Its trailing
+       separator is inside it, so a counter that never arrives leaves no doubled "·". -->
+  <p class="visitor-counter" hidden><span id="visitor-count" class="visitor-count">&mdash;</span> visitors <span class="sep">&middot;</span></p>
   <a href="https://github.com/IamYVJ/handcricket" rel="noopener">Source</a>
   <button type="button" class="footer-reset" id="reset-btn">Clear cache &amp; reload</button>
 </footer>
@@ -107,9 +107,11 @@
     showVisitorCount();
   }
 
-  // Clear cache & reload. NEVER touch localStorage here: handcricket.clientId is a player's
-  // claim to their seat and handcricket.engine is the host's only copy of the game. Cache
-  // Storage and service workers are derived data and safe to drop.
+  // Clear cache & reload. NEVER touch localStorage here. It holds an IDENTITY nothing re-issues
+  // (handcricket.clientId: a player's claim to their seat, lost = cannot reclaim it mid-match),
+  // an IN-PROGRESS SESSION (handcricket.session: the room to rejoin or re-host on reload) and
+  // UNRECOVERABLE STATE (handcricket.engine: the host's only copy of the game). Cache Storage
+  // and service workers are derived data and safe to drop.
   var btn = document.getElementById('reset-btn');
   if (!btn) return;
   btn.addEventListener('click', function () {
